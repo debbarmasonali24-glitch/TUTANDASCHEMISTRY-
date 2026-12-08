@@ -711,6 +711,14 @@
         $("googleReviewRating").value = gr.rating || "4.9";
         $("googleReviewCountLabel").value = gr.countLabel || "";
         $("googleReviewUrl").value = gr.url || "";
+        if ($("googleReviewPlaceId")) $("googleReviewPlaceId").value = gr.placeId || "";
+        if ($("googlePlacesApiKey")) $("googlePlacesApiKey").value = gr.placesApiKey || "";
+        if ($("googleSyncStatus")) {
+            const syncedCount = Array.isArray(gr.reviews) ? gr.reviews.length : 0;
+            $("googleSyncStatus").textContent = gr.lastSyncedAt
+                ? ("Synced " + syncedCount + " live Google review(s) on " + new Date(gr.lastSyncedAt).toLocaleString("en-IN"))
+                : "Not fetched yet — click to pull live reviews from Google Maps.";
+        }
     }
 
     function collectFieldsIntoDraft() {
@@ -832,11 +840,17 @@
             autoUploadMedia: $("gdriveAutoUploadMedia").checked
         };
 
+        const prevGoogleReview = c.googleReview || {};
         c.googleReview = {
             enabled: $("googleReviewEnabled").checked,
             placeName: $("googleReviewPlaceName").value.trim() || "Crystal Chemistry Classes by Tutan Sir",
+            placeId: $("googleReviewPlaceId") ? $("googleReviewPlaceId").value.trim() : (prevGoogleReview.placeId || ""),
+            placesApiKey: $("googlePlacesApiKey") ? $("googlePlacesApiKey").value.trim() : (prevGoogleReview.placesApiKey || ""),
             rating: $("googleReviewRating").value.trim() || "4.9",
+            userRatingCount: Number(prevGoogleReview.userRatingCount || 0),
             countLabel: $("googleReviewCountLabel").value.trim() || "Verified Google Reviews",
+            lastSyncedAt: prevGoogleReview.lastSyncedAt || "",
+            reviews: Array.isArray(prevGoogleReview.reviews) ? prevGoogleReview.reviews : [],
             url: $("googleReviewUrl").value.trim()
         };
     }
@@ -1772,7 +1786,11 @@
         const tbody = $("reviewsAdminTableBody");
         if (!tbody) return;
         const filter = $("adminReviewFilter") ? $("adminReviewFilter").value : "all";
-        const all = window.CrystalCMS.getReviews();
+        const liveGoogle = (draftConfig.googleReview && Array.isArray(draftConfig.googleReview.reviews))
+            ? draftConfig.googleReview.reviews.map((r) => Object.assign({}, r, { source: "Google Review", isGoogleLive: true }))
+            : [];
+        const stored = window.CrystalCMS.getReviews();
+        const all = liveGoogle.concat(stored);
         const filtered = all.filter((r) => filter === "all" || r.source === filter);
 
         if (!filtered.length) {
@@ -1781,7 +1799,7 @@
         }
 
         tbody.innerHTML = filtered.map((r) => {
-            const dt = r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "";
+            const dt = r.relativeTime || (r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "");
             const stars = "★".repeat(Number(r.rating || 5)) + "☆".repeat(Math.max(0, 5 - Number(r.rating || 5)));
             const isGoogle = String(r.source || "").toLowerCase().indexOf("google") !== -1;
             const revKey = r.id || r.firestoreId;
@@ -1790,11 +1808,12 @@
                 <td><small>${esc(r.course || "Student")}</small></td>
                 <td><span style="color:#d97706;font-weight:700;letter-spacing:1px;">${stars}</span></td>
                 <td style="max-width:280px;"><small style="color:var(--text-secondary);">${esc(r.comment)}</small></td>
-                <td><span class="badge ${isGoogle ? "badge-blue" : "badge-emerald"}">${esc(r.source || "Student Review")}</span></td>
+                <td><span class="badge ${isGoogle ? "badge-blue" : "badge-emerald"}">${esc(r.isGoogleLive ? "Live Google" : (r.source || "Student Review"))}</span></td>
                 <td>
-                    <button type="button" class="btn btn-danger-outline btn-icon del-rev-btn" data-rev-id="${esc(revKey)}" title="Delete Review">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
+                    ${r.isGoogleLive
+                        ? `<a href="${esc(r.googleMapsUri || (draftConfig.googleReview && draftConfig.googleReview.url) || '#')}" target="_blank" rel="noopener" class="btn btn-secondary btn-icon" title="Open on Google Maps"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>`
+                        : `<button type="button" class="btn btn-danger-outline btn-icon del-rev-btn" data-rev-id="${esc(revKey)}" title="Delete Review"><i class="fa-solid fa-trash"></i></button>`
+                    }
                 </td>
             </tr>`;
         }).join("");
@@ -2180,9 +2199,50 @@
                 await window.CrystalCMS.cloudPushReview(saved);
                 showToast("Review published locally & to Firebase!");
             } catch (err) {
-                showToast("Review saved locally (check Firestore 'reviews' rules to sync)", "info");
+                showToast("Saved locally only — Firebase sync failed: " + (err.message || err), "error");
             }
         });
+
+        const fetchGoogleBtn = $("fetchGoogleReviewsBtn");
+        if (fetchGoogleBtn) {
+            fetchGoogleBtn.addEventListener("click", async () => {
+                const statusEl = $("googleSyncStatus");
+                fetchGoogleBtn.disabled = true;
+                if (statusEl) statusEl.textContent = "Connecting to Google Places API...";
+                try {
+                    collectFieldsIntoDraft();
+                    const res = await window.CrystalCMS.fetchLiveGoogleReviews({
+                        placeId: $("googleReviewPlaceId") ? $("googleReviewPlaceId").value.trim() : "",
+                        apiKey: $("googlePlacesApiKey") ? $("googlePlacesApiKey").value.trim() : "",
+                        query: ($("googleReviewPlaceName").value.trim() || "Crystal Chemistry Classes by Tutan Sir") + " Agartala"
+                    });
+                    if ($("googleReviewPlaceId") && res.placeId) $("googleReviewPlaceId").value = res.placeId;
+                    if (res.placeName) $("googleReviewPlaceName").value = res.placeName;
+                    if (res.rating) $("googleReviewRating").value = res.rating;
+                    if (res.userRatingCount) $("googleReviewCountLabel").value = res.userRatingCount + " Verified Google Reviews";
+                    if (res.googleMapsUri && !$("googleReviewUrl").value.trim()) $("googleReviewUrl").value = res.googleMapsUri;
+
+                    draftConfig.googleReview.placeId = res.placeId || draftConfig.googleReview.placeId;
+                    draftConfig.googleReview.placeName = res.placeName || draftConfig.googleReview.placeName;
+                    draftConfig.googleReview.rating = res.rating || draftConfig.googleReview.rating;
+                    draftConfig.googleReview.userRatingCount = Number(res.userRatingCount || 0);
+                    draftConfig.googleReview.lastSyncedAt = res.lastSyncedAt;
+                    draftConfig.googleReview.reviews = Array.isArray(res.reviews) ? res.reviews : [];
+
+                    commitSave("Fetched " + draftConfig.googleReview.reviews.length + " real Google review(s)!");
+                    renderReviewsAdminTable();
+                    if (statusEl) {
+                        statusEl.textContent = "Synced " + draftConfig.googleReview.reviews.length + " real Google review(s) (" + res.rating + "★ / " + res.userRatingCount + " total on Google).";
+                    }
+                } catch (err) {
+                    const msg = (err && err.message) || String(err);
+                    if (statusEl) statusEl.textContent = "Error: " + msg;
+                    showToast("Google Places fetch failed: " + msg, "error");
+                } finally {
+                    fetchGoogleBtn.disabled = false;
+                }
+            });
+        }
         $("pullCloudReviewsBtn").addEventListener("click", async () => {
             try {
                 const cloudReviews = await window.CrystalCMS.cloudPullReviews();

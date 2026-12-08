@@ -388,41 +388,19 @@
         googleReview: {
             enabled: true,
             placeName: "Crystal Chemistry Classes by Tutan Sir",
+            placeId: "",
+            placesApiKey: "",
             rating: "4.9",
+            userRatingCount: 0,
             countLabel: "Verified Google Reviews",
+            lastSyncedAt: "",
+            reviews: [],
             url: "https://www.google.com/maps/place/CRYSTAL+CHEMISTRY+CLASSES+by+TUTAN+SIR/@23.8361455,91.2625979,16.7z/data=!4m6!3m5!1s0x3753f5fe961ddbf5:0x3e08aadc0fe6188d!8m2!3d23.8369479!4d91.2649462!16s%2Fg%2F11kryqtqfd?entry=ttu&g_ep=EgoyMDI2MTIwMi4wIKXMDSoASAFQAw%3D%3D"
         }
     };
 
-    const DEFAULT_REVIEWS = [
-        {
-            id: "REV-G1",
-            name: "Abhik Sarkar",
-            course: "Joint Entrance (IIT Kharagpur)",
-            rating: 5,
-            comment: "Tutan Sir builds every Organic and Physical Chemistry concept from the basics. His guidance helped me score 98.20% in Chemistry in JEE Mains.",
-            source: "Google Review",
-            createdAt: "2026-10-15T10:00:00.000Z"
-        },
-        {
-            id: "REV-G2",
-            name: "Hrituraj Das",
-            course: "NEET Chemistry (MBBS)",
-            rating: 5,
-            comment: "Best chemistry coaching in Agartala. Structured notes, regular doubt clearing, and exam-focused practice made all the difference.",
-            source: "Google Review",
-            createdAt: "2026-10-20T12:30:00.000Z"
-        },
-        {
-            id: "REV-S1",
-            name: "Swarnali Saha",
-            course: "Class 12 & CUET UG",
-            rating: 5,
-            comment: "Chemistry became my highest scoring subject because of Sir's crystal-clear explanations and regular revision tests.",
-            source: "Student Review",
-            createdAt: "2026-11-05T15:15:00.000Z"
-        }
-    ];
+    const LEGACY_PLACEHOLDER_REVIEW_IDS = { "REV-G1": true, "REV-G2": true, "REV-S1": true };
+    const DEFAULT_REVIEWS = [];
 
     function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
@@ -783,14 +761,14 @@
         };
 
         global.addEventListener("storage", function (e) {
-            if (!e.key || e.key === STORAGE_KEY) {
+            if (!e.key || e.key === STORAGE_KEY || e.key === REVIEWS_KEY) {
                 runRefresh();
             }
         });
 
         if (syncChannel) {
             syncChannel.addEventListener("message", function (ev) {
-                if (ev && ev.data && ev.data.type === "config-updated") {
+                if (ev && ev.data && (ev.data.type === "config-updated" || ev.data.type === "reviews-updated")) {
                     runRefresh();
                 }
             });
@@ -806,25 +784,33 @@
             });
         };
 
+        const pullLatestReviewsNow = function () {
+            cloudPullReviews().then(function (items) {
+                if (Array.isArray(items)) {
+                    mergeCloudReviews(items);
+                    runRefresh();
+                }
+            }).catch(function () {
+                // Offline or rules restricted; keep local reviews
+            });
+        };
+
         global.addEventListener("focus", function () {
             runRefresh();
             pullLatestNow();
+            pullLatestReviewsNow();
         });
         document.addEventListener("visibilitychange", function () {
             if (!document.hidden) {
                 runRefresh();
                 pullLatestNow();
+                pullLatestReviewsNow();
             }
         });
 
         // Initial cloud pull so visitors in any browser/device get latest updates right away
         pullLatestNow();
-        cloudPullReviews().then(function (items) {
-            if (Array.isArray(items) && items.length) {
-                mergeCloudReviews(items);
-                runRefresh();
-            }
-        }).catch(function () {});
+        pullLatestReviewsNow();
 
         let cloudAttached = false;
         const attachCloud = function () {
@@ -850,10 +836,13 @@
         setTimeout(attachCloud, 450);
         setTimeout(attachCloud, 1500);
 
-        // Fallback periodic refresh for file:// environments where ES module onSnapshot cannot load
+        // Fallback periodic refresh for file:// environments or when REST polling is needed
         setInterval(function () {
-            if (!cloudAttached && !document.hidden) {
-                pullLatestNow();
+            if (!document.hidden) {
+                if (!cloudAttached) {
+                    pullLatestNow();
+                }
+                pullLatestReviewsNow();
             }
         }, 15000);
     }
@@ -952,18 +941,30 @@
             const raw = localStorage.getItem(REVIEWS_KEY);
             if (raw === null) {
                 localStorage.setItem(REVIEWS_KEY, JSON.stringify(DEFAULT_REVIEWS));
-                return deepClone(DEFAULT_REVIEWS);
+                return [];
             }
             const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : [];
+            if (!Array.isArray(parsed)) return [];
+            const cleaned = parsed.filter(function (r) {
+                return r && !LEGACY_PLACEHOLDER_REVIEW_IDS[r.id];
+            });
+            if (cleaned.length !== parsed.length) {
+                localStorage.setItem(REVIEWS_KEY, JSON.stringify(cleaned));
+            }
+            return cleaned;
         } catch (e) {
-            return deepClone(DEFAULT_REVIEWS);
+            return [];
         }
     }
 
     function saveReviews(list, silent) {
         localStorage.setItem(REVIEWS_KEY, JSON.stringify(list));
-        if (!silent) notifyLiveUpdate();
+        if (!silent) {
+            notifyLiveUpdate();
+            if (syncChannel) {
+                try { syncChannel.postMessage({ type: "reviews-updated" }); } catch (_) {}
+            }
+        }
     }
 
     function addReview(entry) {
@@ -994,28 +995,30 @@
     function mergeCloudReviews(cloudList) {
         if (!Array.isArray(cloudList)) return getReviews();
         const local = getReviews();
-        const byId = new Map();
-        local.forEach(function (r) {
-            const k = r.id || r.firestoreId;
-            if (k) byId.set(k, r);
-        });
+        const byKey = new Map();
         cloudList.forEach(function (cr) {
+            if (!cr || LEGACY_PLACEHOLDER_REVIEW_IDS[cr.id]) return;
             const k = cr.id || cr.firestoreId;
-            if (!k) return;
-            const prev = byId.get(k);
-            byId.set(k, Object.assign({}, prev || {}, cr));
+            if (k) byKey.set(k, cr);
         });
-        const merged = Array.from(byId.values()).sort(function (a, b) {
+        local.forEach(function (r) {
+            if (!r || LEGACY_PLACEHOLDER_REVIEW_IDS[r.id]) return;
+            // Keep unsynced local reviews; synced ones without presence in cloudList were deleted
+            if (!r.firestoreId) {
+                const k = r.id;
+                if (k && !byKey.has(k)) {
+                    byKey.set(k, r);
+                }
+            }
+        });
+        const merged = Array.from(byKey.values()).sort(function (a, b) {
             return (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0);
         });
         saveReviews(merged, true);
         return merged;
     }
 
-    async function cloudPushReview(review) {
-        if (global.CrystalCloudSync && typeof global.CrystalCloudSync.pushReviewToFirestore === "function") {
-            return global.CrystalCloudSync.pushReviewToFirestore(review);
-        }
+    async function restPushReview(review) {
         const url = "https://firestore.googleapis.com/v1/projects/" +
             FIREBASE_REST_CFG.projectId +
             "/databases/(default)/documents/reviews?key=" +
@@ -1035,20 +1038,55 @@
                 }
             })
         });
-        if (!res.ok) throw new Error("Could not sync review (" + res.status + ")");
-        return true;
+        if (!res.ok) {
+            let errMsg = "Could not sync review (" + res.status + ")";
+            try {
+                const errJson = await res.json();
+                if (errJson && errJson.error && errJson.error.message) {
+                    errMsg = errJson.error.message;
+                }
+            } catch (_) {}
+            throw new Error(errMsg);
+        }
+        const data = await res.json();
+        const parts = String((data && data.name) || "").split("/");
+        return { firestoreId: parts[parts.length - 1] || "" };
     }
 
-    async function cloudPullReviews() {
-        if (global.CrystalCloudSync && typeof global.CrystalCloudSync.pullReviewsFromFirestore === "function") {
-            return global.CrystalCloudSync.pullReviewsFromFirestore();
+    async function cloudPushReview(review) {
+        let result = null;
+        if (global.CrystalCloudSync && typeof global.CrystalCloudSync.pushReviewToFirestore === "function") {
+            try {
+                result = await global.CrystalCloudSync.pushReviewToFirestore(review);
+            } catch (sdkErr) {
+                result = await restPushReview(review);
+            }
+        } else {
+            result = await restPushReview(review);
         }
+        if (result && result.firestoreId && review && review.id) {
+            const list = getReviews();
+            let updated = false;
+            list.forEach(function (item) {
+                if (item.id === review.id && !item.firestoreId) {
+                    item.firestoreId = result.firestoreId;
+                    updated = true;
+                }
+            });
+            if (updated) saveReviews(list, true);
+        }
+        return result;
+    }
+
+    async function restPullReviews() {
         const url = "https://firestore.googleapis.com/v1/projects/" +
             FIREBASE_REST_CFG.projectId +
-            "/databases/(default)/documents/reviews?pageSize=100&key=" +
+            "/databases/(default)/documents/reviews?pageSize=200&key=" +
             encodeURIComponent(FIREBASE_REST_CFG.apiKey);
         const res = await fetch(url, { method: "GET", cache: "no-store" });
-        if (!res.ok) return [];
+        if (!res.ok) {
+            throw new Error("Could not fetch cloud reviews (" + res.status + ")");
+        }
         const data = await res.json();
         const docs = Array.isArray(data.documents) ? data.documents : [];
         return docs.map(function (d) {
@@ -1064,7 +1102,106 @@
                 source: (f.source && f.source.stringValue) || "Student Review",
                 createdAt: (f.createdAt && f.createdAt.stringValue) || ""
             };
+        }).sort(function (a, b) {
+            return (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0);
         });
+    }
+
+    async function cloudPullReviews() {
+        if (global.CrystalCloudSync && typeof global.CrystalCloudSync.pullReviewsFromFirestore === "function") {
+            try {
+                return await global.CrystalCloudSync.pullReviewsFromFirestore();
+            } catch (sdkErr) {
+                return restPullReviews();
+            }
+        }
+        return restPullReviews();
+    }
+
+    async function fetchLiveGoogleReviews(options) {
+        const opts = options || {};
+        const cfg = getConfig();
+        const gRev = (cfg && cfg.googleReview) || DEFAULT_SITE_CONFIG.googleReview;
+        const apiKey = String(opts.apiKey || gRev.placesApiKey || FIREBASE_REST_CFG.apiKey || "").trim();
+        if (!apiKey) {
+            throw new Error("Missing Google Places API Key.");
+        }
+        const placeId = String(opts.placeId !== undefined ? opts.placeId : (gRev.placeId || "")).trim();
+        let place = null;
+
+        if (placeId) {
+            const detailUrl = "https://places.googleapis.com/v1/places/" +
+                encodeURIComponent(placeId) + "?languageCode=en";
+            const res = await fetch(detailUrl, {
+                method: "GET",
+                headers: {
+                    "X-Goog-Api-Key": apiKey,
+                    "X-Goog-FieldMask": "id,displayName,rating,userRatingCount,reviews,googleMapsUri"
+                }
+            });
+            const data = await res.json().catch(function () { return {}; });
+            if (!res.ok) {
+                const msg = (data && data.error && data.error.message) || ("Places API error (" + res.status + ")");
+                throw new Error(msg);
+            }
+            place = data;
+        } else {
+            const textQuery = String(opts.query || ((gRev.placeName || "Crystal Chemistry Classes by Tutan Sir") + " Agartala")).trim();
+            const searchRes = await fetch("https://places.googleapis.com/v1/places:searchText", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": apiKey,
+                    "X-Goog-FieldMask": "places.id,places.displayName,places.rating,places.userRatingCount,places.reviews,places.googleMapsUri"
+                },
+                body: JSON.stringify({
+                    textQuery: textQuery,
+                    languageCode: "en"
+                })
+            });
+            const searchData = await searchRes.json().catch(function () { return {}; });
+            if (!searchRes.ok) {
+                const msg = (searchData && searchData.error && searchData.error.message) || ("Places API search error (" + searchRes.status + ")");
+                throw new Error(msg);
+            }
+            const candidates = Array.isArray(searchData.places) ? searchData.places : [];
+            if (!candidates.length) {
+                throw new Error("No Google Maps listing matched \"" + textQuery + "\". Paste your exact Place ID and try again.");
+            }
+            place = candidates[0];
+        }
+
+        const rawReviews = Array.isArray(place.reviews) ? place.reviews : [];
+        const normalizedReviews = rawReviews.map(function (rv, idx) {
+            const author = (rv.authorAttribution && rv.authorAttribution.displayName) || "Google Reviewer";
+            const photo = (rv.authorAttribution && rv.authorAttribution.photoUri) || "";
+            const txtObj = rv.text || rv.originalText || {};
+            const comment = (typeof txtObj === "string" ? txtObj : (txtObj.text || "")).trim();
+            return {
+                id: "GREV-" + String(place.id || "PLACE").slice(-6) + "-" + idx + "-" + (rv.publishTime || idx),
+                name: author,
+                course: rv.relativePublishTimeDescription ? ("Google Review · " + rv.relativePublishTimeDescription) : "Verified Google Reviewer",
+                rating: Math.max(1, Math.min(5, Number(rv.rating || 5))),
+                comment: comment || (Number(rv.rating || 5) + "-star Google rating"),
+                source: "Google Review",
+                authorPhoto: photo,
+                relativeTime: rv.relativePublishTimeDescription || "",
+                googleMapsUri: rv.googleMapsUri || place.googleMapsUri || gRev.url || "",
+                createdAt: rv.publishTime || new Date().toISOString(),
+                isGoogleLive: true
+            };
+        });
+
+        const displayName = (place.displayName && place.displayName.text) || gRev.placeName || "Crystal Chemistry Classes by Tutan Sir";
+        return {
+            placeId: place.id || placeId || "",
+            placeName: displayName,
+            rating: place.rating ? Number(place.rating).toFixed(1) : (gRev.rating || "4.9"),
+            userRatingCount: Number(place.userRatingCount || normalizedReviews.length || 0),
+            googleMapsUri: place.googleMapsUri || gRev.url || "",
+            lastSyncedAt: new Date().toISOString(),
+            reviews: normalizedReviews
+        };
     }
 
     async function cloudDeleteReview(firestoreId) {
@@ -1641,8 +1778,24 @@
         const reviewsGrid = document.getElementById("reviewsGrid");
         if (!reviewsGrid) return;
 
-        const reviews = getReviews();
+        const storedReviews = getReviews();
         const gRev = (cfg && cfg.googleReview) || DEFAULT_SITE_CONFIG.googleReview;
+        const liveGoogle = Array.isArray(gRev.reviews) ? gRev.reviews.map(function (gr) {
+            return Object.assign({}, gr, { source: "Google Review", isGoogleLive: true });
+        }) : [];
+
+        const seenSig = new Set();
+        const reviews = [];
+        liveGoogle.concat(storedReviews).forEach(function (r) {
+            if (!r) return;
+            const sig = String(r.name || "").trim().toLowerCase() + "::" + String(r.comment || "").trim().slice(0, 60).toLowerCase();
+            if (seenSig.has(sig)) return;
+            seenSig.add(sig);
+            reviews.push(r);
+        });
+        reviews.sort(function (a, b) {
+            return (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0);
+        });
 
         // Google Review Summary Card
         const gCard = document.getElementById("googleReviewCard");
@@ -1654,7 +1807,13 @@
         const gScoreEl = document.getElementById("googleReviewScore");
         if (gScoreEl) gScoreEl.textContent = gRev.rating || "4.9";
         const gCountEl = document.getElementById("googleReviewCountLabel");
-        if (gCountEl) gCountEl.textContent = gRev.countLabel || "Verified Google Reviews";
+        if (gCountEl) {
+            if (Number(gRev.userRatingCount || 0) > 0 && (!gRev.countLabel || gRev.countLabel === "Verified Google Reviews")) {
+                gCountEl.textContent = gRev.userRatingCount + " Verified Google Reviews";
+            } else {
+                gCountEl.textContent = gRev.countLabel || "Verified Google Reviews";
+            }
+        }
         const gUrl = gRev.url || (cfg.contact && cfg.contact.directionsUrl) || "#";
         const gViewBtn = document.getElementById("viewGoogleReviewsBtn");
         if (gViewBtn) gViewBtn.href = gUrl;
@@ -1677,7 +1836,7 @@
                 }).join("");
             }
         } else {
-            if (avgEl) avgEl.textContent = "5.0";
+            if (avgEl) avgEl.textContent = gRev.rating || "5.0";
             if (totalEl) totalEl.textContent = "Be the first to review!";
         }
 
@@ -1701,24 +1860,38 @@
         });
 
         if (!filtered.length) {
-            reviewsGrid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:32px;background:#fff;border-radius:18px;border:1px solid #e2e8f0;color:#64748b;">No reviews in this filter yet. Be the first student to leave a review!</div>';
+            const emptyMsg = activeReviewFilter === "google"
+                ? 'No live Google Reviews synced yet. Click "View Google Reviews" above to read reviews on Google Maps, or sync Google Places API in Admin Panel -> Reviews & Google.'
+                : 'No reviews in this filter yet. Be the first student to leave a review!';
+            reviewsGrid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:32px;background:#fff;border-radius:18px;border:1px solid #e2e8f0;color:#64748b;">' + escapeHTML(emptyMsg) + '</div>';
         } else {
             reviewsGrid.innerHTML = filtered.map(function (r) {
                 const isGoogle = String(r.source || "").toLowerCase().indexOf("google") !== -1;
                 const initials = String(r.name || "S").trim().split(/\s+/).map(function (w) { return w[0] || ""; }).join("").slice(0, 2).toUpperCase() || "S";
+                const avatarHtml = r.authorPhoto
+                    ? '<div class="review-avatar" style="overflow:hidden;padding:0;">' +
+                      '<img src="' + escapeHTML(r.authorPhoto) + '" alt="' + escapeHTML(r.name) + '" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;" onerror="this.parentElement.textContent=\'' + escapeHTML(initials) + '\'">' +
+                      '</div>'
+                    : '<div class="review-avatar">' + escapeHTML(initials) + '</div>';
                 const starsHtml = Array.from({ length: 5 }).map(function (_, idx) {
                     return '<i class="' + (idx < Number(r.rating || 5) ? "fa-solid" : "fa-regular") + ' fa-star"></i>';
                 }).join("");
-                const dt = r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "";
+                const dt = r.relativeTime
+                    ? r.relativeTime
+                    : (r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "");
+                const badgeLinkStart = isGoogle && r.googleMapsUri
+                    ? '<a href="' + escapeHTML(r.googleMapsUri) + '" target="_blank" rel="noopener" class="review-source-badge google-badge" style="text-decoration:none;">'
+                    : '<span class="review-source-badge ' + (isGoogle ? 'google-badge' : 'student-badge') + '">';
+                const badgeLinkEnd = (isGoogle && r.googleMapsUri) ? '</a>' : '</span>';
                 return '<article class="review-card">' +
                     '<div class="review-card-top">' +
                     '<div class="review-author">' +
-                    '<div class="review-avatar">' + escapeHTML(initials) + '</div>' +
+                    avatarHtml +
                     '<div><h4>' + escapeHTML(r.name) + '</h4><span>' + escapeHTML(r.course || "Chemistry Student") + '</span></div>' +
                     '</div>' +
-                    '<span class="review-source-badge ' + (isGoogle ? 'google-badge' : 'student-badge') + '">' +
+                    badgeLinkStart +
                     (isGoogle ? '<i class="fa-brands fa-google"></i> Google' : '<i class="fa-solid fa-user-graduate"></i> Student') +
-                    '</span>' +
+                    badgeLinkEnd +
                     '</div>' +
                     '<div class="review-stars">' + starsHtml + '<small>' + escapeHTML(dt) + '</small></div>' +
                     '<p class="review-text">“' + escapeHTML(r.comment) + '”</p>' +
@@ -1793,6 +1966,7 @@
         cloudPushReview: cloudPushReview,
         cloudPullReviews: cloudPullReviews,
         cloudDeleteReview: cloudDeleteReview,
+        fetchLiveGoogleReviews: fetchLiveGoogleReviews,
         renderReviewsSection: renderReviewsSection,
         getAuthConfig: getAuthConfig,
         setAuthConfig: setAuthConfig,

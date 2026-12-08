@@ -315,6 +315,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
             const btn = document.getElementById("revSubmitBtn");
             if (btn) btn.disabled = true;
+            if (statusEl) {
+                statusEl.style.color = "#0d6e52";
+                statusEl.textContent = "Publishing review...";
+            }
 
             const saved = window.CrystalCMS.addReview({
                 name: name,
@@ -331,14 +335,23 @@ document.addEventListener("DOMContentLoaded", function () {
 
             try {
                 await window.CrystalCMS.cloudPushReview(saved);
-                if (statusEl) statusEl.textContent = "Thank you! Your review has been published.";
-            } catch (err) {
-                if (statusEl) statusEl.textContent = "Saved on your device! (Allow public create on 'reviews' in Firestore to share globally.)";
-            } finally {
-                if (btn) btn.disabled = false;
+                if (statusEl) {
+                    statusEl.style.color = "#0d6e52";
+                    statusEl.textContent = "Thank you! Your review has been published to all devices.";
+                }
                 setTimeout(function () {
                     if (statusEl) statusEl.textContent = "";
                 }, 4500);
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.style.color = "#b91c1c";
+                    statusEl.textContent = "Saved on this device only — Cloud sync blocked: " + ((err && err.message) || "Allow public create on 'reviews' in Firestore Rules");
+                }
+                setTimeout(function () {
+                    if (statusEl) statusEl.textContent = "";
+                }, 8500);
+            } finally {
+                if (btn) btn.disabled = false;
             }
         });
     }

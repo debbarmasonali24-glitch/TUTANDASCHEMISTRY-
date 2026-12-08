@@ -91,30 +91,37 @@ async function deleteFirestoreEnquiry(firestoreId) {
     await deleteDoc(doc(db, "enquiries", firestoreId));
 }
 
+function sortReviewsNewestFirst(items) {
+    return items.sort((a, b) => {
+        const ta = Date.parse((a && a.createdAt) || "") || 0;
+        const tb = Date.parse((b && b.createdAt) || "") || 0;
+        return tb - ta;
+    });
+}
+
 async function pushReviewToFirestore(review) {
-    await addDoc(collection(db, "reviews"), review);
-    return true;
+    const docRef = await addDoc(collection(db, "reviews"), review);
+    return { firestoreId: docRef.id };
 }
 
 async function pullReviewsFromFirestore() {
-    const q = query(collection(db, "reviews"), orderBy("createdAt", "desc"));
-    const snap = await getDocs(q);
+    const snap = await getDocs(collection(db, "reviews"));
     const items = [];
     snap.forEach((docSnap) => {
         items.push({ firestoreId: docSnap.id, ...docSnap.data() });
     });
-    return items;
+    return sortReviewsNewestFirst(items);
 }
 
 function subscribeReviewsFromFirestore(onUpdate) {
-    const q = query(collection(db, "reviews"), orderBy("createdAt", "desc"));
     return onSnapshot(
-        q,
+        collection(db, "reviews"),
         (snap) => {
             const items = [];
             snap.forEach((docSnap) => {
                 items.push({ firestoreId: docSnap.id, ...docSnap.data() });
             });
+            sortReviewsNewestFirst(items);
             if (typeof onUpdate === "function") {
                 onUpdate(items);
             }

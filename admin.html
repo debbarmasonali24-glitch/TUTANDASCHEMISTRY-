@@ -927,6 +927,20 @@
                                 <label>Google Review / Maps URL</label>
                                 <input type="url" class="input" id="googleReviewUrl" placeholder="https://g.page/r/.../review or Google Maps link">
                             </div>
+                            <div class="field">
+                                <label>Google Place ID <small style="font-weight:400;color:var(--text-muted);">(Optional — Auto-detects if blank)</small></label>
+                                <input type="text" class="input" id="googleReviewPlaceId" placeholder="e.g. ChIJ... (leave blank to auto-find)">
+                            </div>
+                            <div class="field">
+                                <label>Google Places API Key <small style="font-weight:400;color:var(--text-muted);">(Optional — Uses project key if blank)</small></label>
+                                <input type="password" class="input" id="googlePlacesApiKey" placeholder="AIzaSy... (Places API New enabled)">
+                            </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+                            <button type="button" class="btn btn-primary btn-sm" id="fetchGoogleReviewsBtn">
+                                <i class="fa-brands fa-google"></i> Fetch Real Google Reviews Now
+                            </button>
+                            <span id="googleSyncStatus" style="font-size:0.84rem;color:var(--text-secondary);"></span>
                         </div>
                     </div>
                 </div>
